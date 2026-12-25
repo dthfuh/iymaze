@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>iymaze</title>
+<style>
+  body { margin: 0; background: black; color: white; font-family: sans-serif; overflow: hidden; }
+  canvas { display: block; }
+
+  #menu { text-align: center; padding-top: 40px; }
+
+  button {
+    width: 300px;
+    margin: 8px;
+    padding: 14px;
+    background: black;
+    color: white;
+    border: 2px solid white;
+    font-size: 24px;
+    cursor: pointer;
+  }
+
+  button:hover { background: white; color: black; }
+
+  button span { font-size: 16px; }
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>iymaze</h1>
+  <p id="toplam"></p>
+  <button onclick="modBaslat(0)">Easy<br><span id="bilgi0"></span></button>
+  <button onclick="modBaslat(1)">Medium<br><span id="bilgi1"></span></button>
+  <button onclick="modBaslat(2)">Hard<br><span id="bilgi2"></span></button>
+  <p>Move: arrow keys or WASD / New maze: R / Menu: Esc</p>
+</div>
+
+<canvas id="tuval"></canvas>
+
+<script>
+// ======================================================
+//  1) AYARLAR  (sayıları değiştirerek oyunu ayarlayabilirsin)
+// ======================================================
+const menu = document.getElementById("menu");
+const tuval = document.getElementById("tuval");
+const kalem = tuval.getContext("2d");
+
+const KARE = 40;
+const KARE_BASINA_NOKTA = 40;
+const NOKTA_YARICAP = 1.1;
+const NOKTA_HIZ = 0.3;
+const DONME_HIZI = 0.02;
+const OYUNCU_YARICAP = 14;
+const OYUNCU_HIZ = 1.5;
+const RENK = "white";
+
+const modlar = [
+  { ad: "Easy", anahtar: "kolay", sutun: 21, satir: 15, gorus: 11 },
+  { ad: "Medium", anahtar: "orta",  sutun: 31, satir: 23, gorus: 9 },
+  { ad: "Hard",  anahtar: "zor",   sutun: 45, satir: 33, gorus: 7 }
+];
+
+// ======================================================
+//  2) DEĞİŞKENLER
+// ======================================================
+// Oyunun hangi ekranda olduğu: "menu", "oyun" veya "bitti"
+let durum = "menu";
+let seciliMod = modlar[0];
+
+let harita = [];
+let haritaSutun = 0;
+let haritaSatir = 0;
+let dunyaGenislik = 0;
+let dunyaYukseklik = 0;
+
+let cikisSutun = 0;
+let cikisSatir = 0;
+let cikisX = 0;
+let cikisY = 0;
+
+let duvarNoktalari = [];
+let gezenNoktalar = [];
+let cikisSabit = [];
+let cikisDonen = [];
+let oyuncuNoktalari = [];
+
+let oyuncuX = 0;
+let oyuncuY = 0;
+
+let yakinlik = 1;
+let gorunenGenislik = 0;
+let gorunenYukseklik = 0;
+let kamX = 0;
+let kamY = 0;
+
+let sureBasladi = false;
+let baslamaZamani = 0;
+let oyunSuresi = 0;
+let yeniRekor = false;
+
+let kayit = {
+  kolay: { bitirme: 0, enIyi: 0 },
+  orta:  { bitirme: 0, enIyi: 0 },
+  zor:   { bitirme: 0, enIyi: 0 }
+};
+
+const tuslar = {};
+
+// ======================================================
+//  3) KAYIT (tarayıcıya kaydeder, sayfayı kapatsan da silinmez)
+// ======================================================
+
+// Kayıtları tarayıcının hafızasından (localStorage) okur.
+function kayitYukle() {
+  try {
+    let yazi = localStorage.getItem("iymaze");
+    if (yazi) {
+      kayit = JSON.parse(yazi);
+    }
+  } catch (hata) {
+  }
+}
+
+// Kayıtları tarayıcının hafızasına yazar.
+function kayitSakla() {
+  try {
+    localStorage.setItem("iymaze", JSON.stringify(kayit));
+  } catch (hata) {
+  }
+}
+
+// Saniyeyi "dakika:saniye" yazısına çevirir. Örnek: 75.3 -> "1:15.3"
+function sureYaz(saniye) {
+  let dakika = Math.floor(saniye / 60);
+  let kalan = saniye - dakika * 60;
+  let yazi = kalan.toFixed(1);
+  if (kalan < 10) {
+    yazi = "0" + yazi;
+  }
+  return dakika + ":" + yazi;
+}
+
+// ======================================================
+//  4) HARİTA
+// ======================================================
+
+// Bu kare duvar mı? Harita dışı da duvar sayılır.
+function duvarMi(sutun, satir) {
+  if (satir < 0 || satir >= haritaSatir || sutun < 0 || sutun >= haritaSutun) {
+    return true;
+  }
+  return harita[satir][sutun] === "#";
+}
+
+// Gezen noktalar bu kareye girebilir mi? Duvara ve çıkış karesine giremezler.
+function noktaYasakMi(sutun, satir) {
+  if (duvarMi(sutun, satir)) return true;
+  if (sutun === cikisSutun && satir === cikisSatir) return true;
+  return false;
+}
+
+// Rastgele bir labirent üretir (yöntem: "derinlik öncelikli arama").
+// Mantık: Her yer duvarla başlar. Sol üstten başlayıp rastgele yönlere
+// koridor açarak ilerleriz. Çıkmaza girince geri döneriz. Böylece
+// her yerden her yere TEK bir yol olan, mutlaka çözülebilir bir labirent çıkar.
+function labirentUret(sutunSayisi, satirSayisi) {
+  haritaSutun = sutunSayisi;
+  haritaSatir = satirSayisi;
+  dunyaGenislik = haritaSutun * KARE;
+  dunyaYukseklik = haritaSatir * KARE;
+
+  harita = [];
+  for (let satir = 0; satir < haritaSatir; satir++) {
+    let yeniSatir = [];
+    for (let sutun = 0; sutun < haritaSutun; sutun++) {
+      yeniSatir.push("#");
+    }
+    harita.push(yeniSatir);
+  }
+
+  let yigin = [[1, 1]];
+  harita[1][1] = ".";
+
+  while (yigin.length > 0) {
+    let simdiki = yigin[yigin.length - 1];
+    let simdikiSatir = simdiki[0];
+    let simdikiSutun = simdiki[1];
+
+    let yonler = [[-2, 0], [2, 0], [0, -2], [0, 2]];
+    let gidilebilirYonler = [];
+    for (let i = 0; i < yonler.length; i++) {
+      let hedefSatir = simdikiSatir + yonler[i][0];
+      let hedefSutun = simdikiSutun + yonler[i][1];
+      let haritaIcinde = hedefSatir > 0 && hedefSatir < haritaSatir - 1 &&
+                         hedefSutun > 0 && hedefSutun < haritaSutun - 1;
+      if (haritaIcinde && harita[hedefSatir][hedefSutun] === "#") {
+        gidilebilirYonler.push(yonler[i]);
+      }
+    }
+
+    if (gidilebilirYonler.length === 0) {
+      yigin.pop();
+    } else {
+      let secilenYon = gidilebilirYonler[Math.floor(Math.random() * gidilebilirYonler.length)];
+      let aradakiSatir = simdikiSatir + secilenYon[0] / 2;
+      let aradakiSutun = simdikiSutun + secilenYon[1] / 2;
+      let komsuSatir = simdikiSatir + secilenYon[0];
+      let komsuSutun = simdikiSutun + secilenYon[1];
+      harita[aradakiSatir][aradakiSutun] = ".";
+      harita[komsuSatir][komsuSutun] = ".";
+      yigin.push([komsuSatir, komsuSutun]);
+    }
+  }
+
+  cikisYeriSec();
+}
+
+// Çıkış için rastgele bir koridor karesi seçer.
+// Çok yakın olmasın diye başlangıca belli bir uzaklıktan fazla olmasını şart koşuyoruz.
+function cikisYeriSec() {
+  let enAzUzaklik = (haritaSutun + haritaSatir) / 2;
+  let uzaklik = 0;
+
+  while (uzaklik < enAzUzaklik) {
+    let sutunAdedi = (haritaSutun - 1) / 2;
+    let satirAdedi = (haritaSatir - 1) / 2;
+    cikisSutun = 1 + 2 * Math.floor(Math.random() * sutunAdedi);
+    cikisSatir = 1 + 2 * Math.floor(Math.random() * satirAdedi);
+    uzaklik = (cikisSutun - 1) + (cikisSatir - 1);
+  }
+
+  cikisX = cikisSutun * KARE + KARE / 2;
+  cikisY = cikisSatir * KARE + KARE / 2;
+}
+
+// ======================================================
+//  5) NOKTALAR
+// ======================================================
+
+// Noktaya rastgele bir yön verir.
+function yonVer(nokta) {
+  let aci = Math.random() * Math.PI * 2;
+  nokta.hizX = Math.cos(aci) * NOKTA_HIZ;
+  nokta.hizY = Math.sin(aci) * NOKTA_HIZ;
+}
+
+// Her kareye aynı sayıda rastgele nokta koyar.
+// Noktanın ne olacağını düştüğü karenin türü belirler:
+// duvar -> sabit, çıkış -> dönen, boşluk -> gezen
+function noktalariOlustur() {
+  duvarNoktalari = [];
+  gezenNoktalar = [];
+  cikisSabit = [];
+  cikisDonen = [];
+
+  for (let satir = 0; satir < haritaSatir; satir++) {
+    for (let sutun = 0; sutun < haritaSutun; sutun++) {
+      for (let i = 0; i < KARE_BASINA_NOKTA; i++) {
+        let x = sutun * KARE + Math.random() * KARE;
+        let y = satir * KARE + Math.random() * KARE;
+
+        if (duvarMi(sutun, satir)) {
+          duvarNoktalari.push({ x: x, y: y });
+
+        } else if (sutun === cikisSutun && satir === cikisSatir) {
+          let farkX = x - cikisX;
+          let farkY = y - cikisY;
+          let uzaklik = Math.sqrt(farkX * farkX + farkY * farkY);
+          if (uzaklik < KARE / 2) {
+            cikisDonen.push({ uzaklik: uzaklik, aci: Math.atan2(farkY, farkX) });
+          } else {
+            cikisSabit.push({ x: x, y: y });
+          }
+
+        } else {
+          let nokta = { x: x, y: y, hizX: 0, hizY: 0 };
+          yonVer(nokta);
+          gezenNoktalar.push(nokta);
+        }
+      }
+    }
+  }
+}
+
+// Oyuncuyu oluşturan noktaları üretir. Bunlar oyuncunun merkezine göre
+// sabit durur, yani oyuncu gidince hepsi birlikte gider.
+function oyuncuNoktalariOlustur() {
+  oyuncuNoktalari = [];
+  let adet = Math.round(KARE_BASINA_NOKTA / (KARE * KARE) * Math.PI * OYUNCU_YARICAP * OYUNCU_YARICAP);
+  for (let i = 0; i < adet; i++) {
+    let uzaklik = OYUNCU_YARICAP * Math.sqrt(Math.random());
+    let aci = Math.random() * Math.PI * 2;
+    oyuncuNoktalari.push({ farkX: Math.cos(aci) * uzaklik, farkY: Math.sin(aci) * uzaklik });
+  }
+}
+
+// Gezen noktaları hareket ettirir, çıkıştakileri döndürür.
+// Bu fonksiyon SADECE oyuncu hareket ederken çağrılır.
+function noktalariGuncelle() {
+  for (let i = 0; i < gezenNoktalar.length; i++) {
+    let nokta = gezenNoktalar[i];
+
+    if (Math.random() < 0.02) {
+      yonVer(nokta);
+    }
+
+    let yeniX = nokta.x + nokta.hizX;
+    if (noktaYasakMi(Math.floor(yeniX / KARE), Math.floor(nokta.y / KARE))) {
+      nokta.hizX = -nokta.hizX;
+    } else {
+      nokta.x = yeniX;
+    }
+
+    let yeniY = nokta.y + nokta.hizY;
+    if (noktaYasakMi(Math.floor(nokta.x / KARE), Math.floor(yeniY / KARE))) {
+      nokta.hizY = -nokta.hizY;
+    } else {
+      nokta.y = yeniY;
+    }
+  }
+
+  for (let i = 0; i < cikisDonen.length; i++) {
+    cikisDonen[i].aci = cikisDonen[i].aci + DONME_HIZI;
+  }
+}
+
+// ======================================================
+//  6) OYUNCU
+// ======================================================
+
+// Daire (merkezX, merkezY, yaricap) bir duvara çarpıyor mu?
+// Yöntem: Her duvar karesi için karenin daireye EN YAKIN noktasını buluruz.
+// O noktaya uzaklık yarıçaptan küçükse çarpıyordur.
+function daireDuvaraCarpiyorMu(merkezX, merkezY, yaricap) {
+  let ilkSutun = Math.floor((merkezX - yaricap) / KARE);
+  let sonSutun = Math.floor((merkezX + yaricap) / KARE);
+  let ilkSatir = Math.floor((merkezY - yaricap) / KARE);
+  let sonSatir = Math.floor((merkezY + yaricap) / KARE);
+
+  for (let satir = ilkSatir; satir <= sonSatir; satir++) {
+    for (let sutun = ilkSutun; sutun <= sonSutun; sutun++) {
+      if (duvarMi(sutun, satir)) {
+        let solKenar = sutun * KARE;
+        let sagKenar = solKenar + KARE;
+        let ustKenar = satir * KARE;
+        let altKenar = ustKenar + KARE;
+
+        let yakinX = merkezX;
+        if (yakinX < solKenar) yakinX = solKenar;
+        if (yakinX > sagKenar) yakinX = sagKenar;
+        let yakinY = merkezY;
+        if (yakinY < ustKenar) yakinY = ustKenar;
+        if (yakinY > altKenar) yakinY = altKenar;
+
+        let farkX = merkezX - yakinX;
+        let farkY = merkezY - yakinY;
+        if (farkX * farkX + farkY * farkY < yaricap * yaricap) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// Tuşlara göre oyuncuyu hareket ettirir.
+// Gerçekten yer değiştirdiyse true döndürür.
+function oyuncuyuGuncelle() {
+  let eskiX = oyuncuX;
+  let eskiY = oyuncuY;
+
+  let yonX = 0;
+  let yonY = 0;
+  if (tuslar["arrowleft"] || tuslar["a"]) yonX = yonX - 1;
+  if (tuslar["arrowright"] || tuslar["d"]) yonX = yonX + 1;
+  if (tuslar["arrowup"] || tuslar["w"]) yonY = yonY - 1;
+  if (tuslar["arrowdown"] || tuslar["s"]) yonY = yonY + 1;
+
+  let uzunluk = Math.sqrt(yonX * yonX + yonY * yonY);
+  if (uzunluk > 0) {
+    yonX = yonX / uzunluk;
+    yonY = yonY / uzunluk;
+  }
+
+  let yeniX = oyuncuX + yonX * OYUNCU_HIZ;
+  if (!daireDuvaraCarpiyorMu(yeniX, oyuncuY, OYUNCU_YARICAP)) {
+    oyuncuX = yeniX;
+  }
+  let yeniY = oyuncuY + yonY * OYUNCU_HIZ;
+  if (!daireDuvaraCarpiyorMu(oyuncuX, yeniY, OYUNCU_YARICAP)) {
+    oyuncuY = yeniY;
+  }
+
+  return oyuncuX !== eskiX || oyuncuY !== eskiY;
+}
+
+// Oyuncu çıkış karesinin içinde mi?
+function cikistaMi() {
+  let sutun = Math.floor(oyuncuX / KARE);
+  let satir = Math.floor(oyuncuY / KARE);
+  return sutun === cikisSutun && satir === cikisSatir;
+}
+
+// ======================================================
+//  7) OYUN AKIŞI
+// ======================================================
+
+// Seçilen modda yeni bir tur başlatır.
+function seviyeBaslat(mod) {
+  seciliMod = mod;
+  menu.style.display = "none";
+  tuval.style.display = "block";
+  pencereyiAyarla();
+  labirentUret(mod.sutun, mod.satir);
+  noktalariOlustur();
+  oyuncuX = 1 * KARE + KARE / 2;
+  oyuncuY = 1 * KARE + KARE / 2;
+  sureBasladi = false;
+  oyunSuresi = 0;
+  yeniRekor = false;
+  durum = "oyun";
+  kamerayiAyarla();
+}
+
+// Çıkışa ulaşınca çağrılır: sayacı artırır, en iyi süreyi günceller, kaydeder.
+function oyunuBitir() {
+  durum = "bitti";
+  let modKaydi = kayit[seciliMod.anahtar];
+  modKaydi.bitirme = modKaydi.bitirme + 1;
+  if (modKaydi.enIyi === 0 || oyunSuresi < modKaydi.enIyi) {
+    modKaydi.enIyi = oyunSuresi;
+    yeniRekor = true;
+  }
+  kayitSakla();
+}
+
+// Menüdeki butonlar bunu çağırır. sira: 0 = kolay, 1 = orta, 2 = zor
+function modBaslat(sira) {
+  seviyeBaslat(modlar[sira]);
+}
+
+// Menüdeki yazıları günceller: toplam bitirme, her modun bitirme sayısı ve en iyi süresi.
+function menuyuGuncelle() {
+  let toplam = 0;
+  for (let i = 0; i < modlar.length; i++) {
+    let modKaydi = kayit[modlar[i].anahtar];
+    toplam = toplam + modKaydi.bitirme;
+
+    let enIyiYazi = "-";
+    if (modKaydi.enIyi > 0) {
+      enIyiYazi = sureYaz(modKaydi.enIyi);
+    }
+    document.getElementById("bilgi" + i).textContent = "Completed: " + modKaydi.bitirme + "   Best: " + enIyiYazi;
+  }
+  document.getElementById("toplam").textContent = "Total completed: " + toplam;
+}
+
+// Menüyü tekrar gösterir, oyun alanını gizler.
+function menuyeDon() {
+  durum = "menu";
+  menuyuGuncelle();
+  menu.style.display = "block";
+  tuval.style.display = "none";
+}
+
+// Klavye: tuşa basılınca
+window.addEventListener("keydown", function (olay) {
+  let tus = olay.key.toLowerCase();
+  tuslar[tus] = true;
+
+  if (tus === "arrowup" || tus === "arrowdown" || tus === "arrowleft" || tus === "arrowright") {
+    olay.preventDefault();
+  }
+
+  if (durum === "menu") {
+    if (tus === "1") seviyeBaslat(modlar[0]);
+    if (tus === "2") seviyeBaslat(modlar[1]);
+    if (tus === "3") seviyeBaslat(modlar[2]);
+  } else {
+    if (tus === "r") seviyeBaslat(seciliMod);
+    if (tus === "escape") menuyeDon();
+    if (tus === "enter" && durum === "bitti") menuyeDon();
+  }
+});
+
+// Klavye: tuş bırakılınca
+window.addEventListener("keyup", function (olay) {
+  tuslar[olay.key.toLowerCase()] = false;
+});
+
+// ======================================================
+//  8) KAMERA
+// ======================================================
+
+// Tuvali pencere boyutuna getirir, yakınlığı hesaplar.
+// Ekranın kısa kenarına seçili modun "gorus" değeri kadar kare sığar.
+function pencereyiAyarla() {
+  tuval.width = window.innerWidth;
+  tuval.height = window.innerHeight;
+  yakinlik = Math.min(tuval.width, tuval.height) / (seciliMod.gorus * KARE);
+  gorunenGenislik = tuval.width / yakinlik;
+  gorunenYukseklik = tuval.height / yakinlik;
+}
+
+// Pencere boyutu değişince (tam ekran gibi) her şeyi yeniden ayarla
+window.addEventListener("resize", function () {
+  pencereyiAyarla();
+  kamerayiAyarla();
+});
+
+// Kamerayı oyuncuyu ortalayacak şekilde yerleştirir.
+function kamerayiAyarla() {
+  kamX = oyuncuX - gorunenGenislik / 2;
+  kamY = oyuncuY - gorunenYukseklik / 2;
+
+  if (kamX < 0) kamX = 0;
+  if (kamY < 0) kamY = 0;
+  if (kamX > dunyaGenislik - gorunenGenislik) kamX = dunyaGenislik - gorunenGenislik;
+  if (kamY > dunyaYukseklik - gorunenYukseklik) kamY = dunyaYukseklik - gorunenYukseklik;
+
+  if (gorunenGenislik >= dunyaGenislik) kamX = (dunyaGenislik - gorunenGenislik) / 2;
+  if (gorunenYukseklik >= dunyaYukseklik) kamY = (dunyaYukseklik - gorunenYukseklik) / 2;
+}
+
+// ======================================================
+//  9) ÇİZİM
+// ======================================================
+
+// Nokta oyuncunun içinde mi? (Oyuncunun içindeki diğer noktaları çizmiyoruz,
+// çünkü orada oyuncunun kendi noktaları var. Yoksa orası daha yoğun görünürdü.)
+function oyuncuIcindeMi(x, y) {
+  let farkX = x - oyuncuX;
+  let farkY = y - oyuncuY;
+  return farkX * farkX + farkY * farkY < OYUNCU_YARICAP * OYUNCU_YARICAP;
+}
+
+// Nokta kameranın gördüğü alanda mı? Ekran dışındakileri çizmeye gerek yok.
+function ekrandaMi(x, y) {
+  return x > kamX - 2 && x < kamX + gorunenGenislik + 2 &&
+         y > kamY - 2 && y < kamY + gorunenYukseklik + 2;
+}
+
+// Çizilecek yola bir nokta (küçük daire) ekler. Ekrana çizmeyi fill() yapar.
+function noktaEkle(x, y) {
+  kalem.moveTo(x + NOKTA_YARICAP, y);
+  kalem.arc(x, y, NOKTA_YARICAP, 0, Math.PI * 2);
+}
+
+// Oyun dünyasını (tüm noktaları) çizer.
+function dunyayiCiz() {
+  kalem.save();
+  kalem.scale(yakinlik, yakinlik);
+  kalem.translate(-kamX, -kamY);
+
+  kalem.fillStyle = RENK;
+  kalem.beginPath();
+
+  for (let i = 0; i < duvarNoktalari.length; i++) {
+    let nokta = duvarNoktalari[i];
+    if (ekrandaMi(nokta.x, nokta.y)) noktaEkle(nokta.x, nokta.y);
+  }
+
+  for (let i = 0; i < gezenNoktalar.length; i++) {
+    let nokta = gezenNoktalar[i];
+    if (ekrandaMi(nokta.x, nokta.y) && !oyuncuIcindeMi(nokta.x, nokta.y)) {
+      noktaEkle(nokta.x, nokta.y);
+    }
+  }
+
+  for (let i = 0; i < cikisSabit.length; i++) {
+    let nokta = cikisSabit[i];
+    if (ekrandaMi(nokta.x, nokta.y) && !oyuncuIcindeMi(nokta.x, nokta.y)) {
+      noktaEkle(nokta.x, nokta.y);
+    }
+  }
+
+  for (let i = 0; i < cikisDonen.length; i++) {
+    let nokta = cikisDonen[i];
+    let x = cikisX + Math.cos(nokta.aci) * nokta.uzaklik;
+    let y = cikisY + Math.sin(nokta.aci) * nokta.uzaklik;
+    if (ekrandaMi(x, y) && !oyuncuIcindeMi(x, y)) {
+      noktaEkle(x, y);
+    }
+  }
+
+  for (let i = 0; i < oyuncuNoktalari.length; i++) {
+    let nokta = oyuncuNoktalari[i];
+    noktaEkle(oyuncuX + nokta.farkX, oyuncuY + nokta.farkY);
+  }
+
+  kalem.fill();
+  kalem.restore();
+}
+
+// Ekranın sol üstüne mod adını ve süreyi yazar.
+function ustBilgiCiz() {
+  let boyut = Math.min(tuval.width, tuval.height) / 25;
+  let yazi = seciliMod.ad + "   Time: " + sureYaz(oyunSuresi);
+
+  kalem.font = boyut + "px sans-serif";
+  kalem.textAlign = "left";
+  kalem.textBaseline = "top";
+
+  let genislik = kalem.measureText(yazi).width;
+  kalem.fillStyle = "black";
+  kalem.fillRect(10, 10, genislik + 20, boyut + 16);
+  kalem.fillStyle = RENK;
+  kalem.fillText(yazi, 20, 18);
+
+  if (!sureBasladi && durum === "oyun") {
+    let ipucu = "Timer starts when you move";
+    kalem.font = (boyut * 0.7) + "px sans-serif";
+    let ipucuGenislik = kalem.measureText(ipucu).width;
+    kalem.fillStyle = "black";
+    kalem.fillRect(10, boyut + 34, ipucuGenislik + 20, boyut);
+    kalem.fillStyle = RENK;
+    kalem.fillText(ipucu, 20, boyut + 40);
+  }
+}
+
+// Bitiş kutusunu çizer.
+function bitisCiz() {
+  let boyut = Math.min(tuval.width, tuval.height) / 14;
+  let ortaX = tuval.width / 2;
+  let ortaY = tuval.height / 2;
+
+  kalem.fillStyle = "black";
+  kalem.fillRect(ortaX - boyut * 7, ortaY - boyut * 2.5, boyut * 14, boyut * 5);
+  kalem.strokeStyle = RENK;
+  kalem.lineWidth = 2;
+  kalem.strokeRect(ortaX - boyut * 7, ortaY - boyut * 2.5, boyut * 14, boyut * 5);
+
+  kalem.fillStyle = RENK;
+  kalem.textAlign = "center";
+  kalem.textBaseline = "middle";
+
+  kalem.font = boyut + "px sans-serif";
+  kalem.fillText("You escaped!  " + sureYaz(oyunSuresi), ortaX, ortaY - boyut * 1.4);
+
+  kalem.font = (boyut * 0.6) + "px sans-serif";
+  if (yeniRekor) {
+    kalem.fillText("New record!", ortaX, ortaY - boyut * 0.4);
+  } else {
+    kalem.fillText("Best: " + sureYaz(kayit[seciliMod.anahtar].enIyi), ortaX, ortaY - boyut * 0.4);
+  }
+  kalem.fillText("R: new maze      Enter: menu", ortaX, ortaY + boyut * 1.2);
+}
+
+// Her karede ekranı baştan çizer.
+function ciz() {
+  kalem.fillStyle = "black";
+  kalem.fillRect(0, 0, tuval.width, tuval.height);
+
+  if (durum !== "menu") {
+    dunyayiCiz();
+    ustBilgiCiz();
+    if (durum === "bitti") {
+      bitisCiz();
+    }
+  }
+}
+
+// ======================================================
+//  10) OYUN DÖNGÜSÜ
+// ======================================================
+function dongu() {
+  if (durum === "oyun") {
+    let hareketEtti = oyuncuyuGuncelle();
+
+    if (hareketEtti) {
+      if (!sureBasladi) {
+        sureBasladi = true;
+        baslamaZamani = Date.now();
+      }
+      noktalariGuncelle();
+    }
+
+    if (sureBasladi) {
+      oyunSuresi = (Date.now() - baslamaZamani) / 1000;
+    }
+
+    if (cikistaMi()) {
+      oyunuBitir();
+    }
+  }
+
+  if (durum !== "menu") {
+    kamerayiAyarla();
+  }
+
+  ciz();
+  requestAnimationFrame(dongu);
+}
+
+// ======================================================
+//  11) BAŞLAT
+// ======================================================
+kayitYukle();
+pencereyiAyarla();
+oyuncuNoktalariOlustur();
+menuyeDon();
+dongu();
+</script>
+</body>
+</html>
